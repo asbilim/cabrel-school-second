@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html style="margin:0; padding: 0; background-color: #f0f0f0;">
+<head>
+    <meta charset="utf-8" />
+    <title>CGV Praktikum 2 - Bézierkurven</title>
+    <style>
+        body { margin: 0; padding: 0; font-family: sans-serif; }
+        #controls { padding: 10px; background-color: #333; color: white; }
+        canvas { display: block; background-color: #206020; }
+    </style>
+</head>
+<body>
+    <div id="controls">
+        <span>Interaktive Bézierkurven (CGV Praktikum 2)</span>
+        <label for="tSlider" style="margin-left: 20px;">t = </label>
+        <input type="range" id="tSlider" min="0" max="1" step="0.005" value="0.5">
+        <span id="tValue">0.500</span>
+    </div>
+    <canvas id="bezierCanvas"></canvas>
+
+    <script>
+        // ===================================================================================
+        // Werkzeuge und Klassen (Tools and Classes)
+        // ===================================================================================
+
+        /**
+         * Repräsentiert einen 2D-Punkt auf dem Canvas.
+         * Jeder Punkt hat eine x- und y-Koordinate.
+         * isLocked: Gibt an, ob dieser Punkt direkt vom Benutzer verschoben werden kann (für C2-Stetigkeit).
+         * @param {number} x - Die x-Koordinate des Punktes.
+         * @param {number} y - Die y-Koordinate des Punktes.
+         * @param {boolean} [isLocked=false] - Wenn true, kann der Punkt nicht direkt verschoben werden.
+         */
+        function Point(x, y, isLocked = false) {
+            this.x = x;
+            this.y = y;
+            this.isLocked = isLocked; // Wird für die C2-Stetigkeit verwendet
+        }
+
+        // ===================================================================================
+        // Globale Variablen und Konfiguration (Global Variables and Configuration)
+        // ===================================================================================
+
+        // Referenzen zu HTML-Elementen
+        const canvas = document.getElementById('bezierCanvas');
+        const ctx = canvas.getContext('2d'); // Der 2D-Zeichenkontext des Canvas
+        const tSlider = document.getElementById('tSlider'); // Der Schieberegler für den t-Parameter
+        const tValueSpan = document.getElementById('tValue'); // Anzeige des t-Wertes
+
+        // Konfiguration für Farben und Größen
+        const config = {
+            backgroundColor: '#1a1a1a', // Hintergrundfarbe des Canvas
+            controlPointColor: '#ffab40', // Farbe für frei bewegliche Kontrollpunkte (Orange)
+            lockedPointColor: '#bdbdbd',  // Farbe für gesperrte Kontrollpunkte (Grau)
+            selectedPointColor: '#ff4081', // Farbe für den aktuell ausgewählten Punkt (Pink)
+            controlLineColor: 'rgba(255, 171, 64, 0.3)', // Farbe für Kontrolllinien (transparentes Orange)
+            lockedControlLineColor: 'rgba(189, 189, 189, 0.3)', // Farbe für Kontrolllinien gesperrter Punkte (transparentes Grau)
+            curveColor: '#40c4ff', // Farbe der gezeichneten Bézierkurve (Hellblau)
+            constructionLineColor: '#76ff03', // Farbe für die Hilfslinien der De-Casteljau-Konstruktion (Limettengrün)
+            intermediatePointColor: '#f4ff81', // Farbe für Zwischenpunkte der Konstruktion (Hellgelb)
+            finalPointColor: '#ff4081', // Farbe für den finalen Punkt b(t) der Konstruktion (Pink)
+            pointSize: 10, // Größe der Kontrollpunkte
+            intermediatePointSize: 6, // Größe der Zwischenpunkte bei der Konstruktion
+            lineWidth: 2, // Breite der Bézierkurve
+            controlLineWidth: 1, // Breite der Kontrolllinien
+            flatnessThreshold: 0.5 // Schwellenwert für das Abbruchkriterium (Aufgabenstellung I)
+        };
+
+        // --- Zustand der Anwendung ---
+        let curves = []; // Ein Array, das alle Bézierkurven enthält. Jede Kurve ist ein Array von Point-Objekten.
+        let t_parameter = 0.5; // Der globale t-Parameter für die Visualisierung (Aufgabenstellung II)
+        let isDragging = false; // Flag, das anzeigt, ob ein Punkt gerade gezogen wird
+        let selection = { curveIdx: -1, pointIdx: -1 }; // Speichert den Index der Kurve und des Punktes, der ausgewählt ist
+
+        // ===================================================================================
+        // Initialisierung (Initialization)
+        // ===================================================================================
+
+        /**
+         * Startet die Anwendung: Setzt den Canvas auf, erstellt Standardkurven und registriert Event-Listener.
+         */
+        function initialize() {
+            // Canvas-Größe an das Fenster anpassen
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight - document.getElementById('controls').offsetHeight;
+
+            // Erstellt die initialen Bézierkurven (zwei C2-stetige Kurven)
+            createDefaultCurves();
+
+            // Event-Listener für Benutzerinteraktionen
+            window.addEventListener('resize', onResize); // Bei Fenstergrößenänderung neu zeichnen
+            tSlider.addEventListener('input', onTSliderChange); // Bei Änderung des t-Schiebereglers neu zeichnen
+            canvas.addEventListener('mousedown', onMouseDown); // Maus klickt auf Canvas
+            canvas.addEventListener('mousemove', onMouseMove); // Maus bewegt sich über Canvas
+            canvas.addEventListener('mouseup', onMouseUp); // Maus lässt Taste los
+            // Hinzufügen und Entfernen von Punkten ist für die C2-Aufgabe deaktiviert,
+            // um die Komplexität der Stetigkeitsbedingungen zu reduzieren.
+            // canvas.addEventListener('dblclick', onDoubleClick);
+            // canvas.addEventListener('contextmenu', onContextMenu);
+
+            // Zeichnet die initiale Szene
+            drawScene();
+        }
+
+        /**
+         * Erstellt zwei C2-stetige Bézierkurven als Standard beim Start der Anwendung.
+         * Dies dient als Ausgangspunkt für die interaktive Modellierung (Aufgabenstellung III).
+         */
+        function createDefaultCurves() {
+            const w = canvas.width;
+            const h = canvas.height;
+
+            // Kontrollpunkte für die erste kubische Bézierkurve (P0, P1, P2, P3)
+            const P0 = new Point(w * 0.1, h * 0.7);
+            const P1 = new Point(w * 0.2, h * 0.2);
+            const P2 = new Point(w * 0.4, h * 0.3);
+            const P3 = new Point(w * 0.5, h * 0.5); // Dies ist der gemeinsame Punkt beider Kurven
+
+            const curve1 = [P0, P1, P2, P3];
+
+            // Kontrollpunkte für die zweite kubische Bézierkurve (Q0, Q1, Q2, Q3)
+            // Q0, Q1, Q2 sind zunächst als 'locked' markiert, da ihre Positionen
+            // durch die Stetigkeitsbedingungen bestimmt werden. Q3 ist frei beweglich.
+            const curve2 = [
+                new Point(0, 0, true), // Q0: Wird durch P3 ersetzt (C0-Stetigkeit)
+                new Point(0, 0, true), // Q1: Abhängig von P2 und P3 (C1-Stetigkeit)
+                new Point(0, 0, true), // Q2: Abhängig von P1, P2 und P3 (C2-Stetigkeit)
+                new Point(w * 0.9, h * 0.3)  // Q3: Letzter Punkt der zweiten Kurve, frei beweglich
+            ];
+            
+            curves = [curve1, curve2];
+            // Berechnet die initialen Positionen der abhängigen Punkte von curve2
+            // basierend auf curve1, um C0, C1, C2 Stetigkeit herzustellen.
+            enforceContinuity(0, 3); 
+        }
+
+        // ===================================================================================
+        // Event-Handler (Event Handlers)
+        // ===================================================================================
+
+        /**
+         * Wird aufgerufen, wenn die Größe des Browserfensters geändert wird.
+         * Passt die Canvas-Größe an und zeichnet die Szene neu.
+         */
+        function onResize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight - document.getElementById('controls').offsetHeight;
+            drawScene(); // Szene neu zeichnen, um sich an die neue Größe anzupassen
+        }
+
+        /**
+         * Wird aufgerufen, wenn der t-Schieberegler bewegt wird.
+         * Aktualisiert den t-Parameter und die Anzeige, dann zeichnet die Szene neu.
+         */
+        function onTSliderChange(event) {
+            t_parameter = parseFloat(event.target.value); // Liest den Wert des Schiebereglers
+            tValueSpan.textContent = t_parameter.toFixed(3); // Aktualisiert die Textanzeige des t-Wertes
+            drawScene(); // Szene neu zeichnen, um die Visualisierung anzupassen
+        }
+
+        /**
+         * Wird aufgerufen, wenn die Maustaste auf dem Canvas gedrückt wird.
+         * Prüft, ob ein Kontrollpunkt getroffen wurde, und startet ggf. den Ziehvorgang.
+         */
+        function onMouseDown(event) {
+            const mousePos = getMousePos(event); // Holt die Mausposition relativ zum Canvas
+            selection = getPointAtMouse(mousePos); // Prüft, ob die Maus über einem Punkt ist
+
+            // Wenn ein Punkt getroffen wurde UND dieser Punkt nicht gesperrt ist (isLocked = false)
+            if (selection.pointIdx !== -1 && !curves[selection.curveIdx][selection.pointIdx].isLocked) {
+                isDragging = true; // Setzt das Flag für den Ziehvorgang
+                canvas.style.cursor = 'grabbing'; // Ändert den Mauszeiger
+            }
+        }
+
+        /**
+         * Wird aufgerufen, wenn die Maus über dem Canvas bewegt wird.
+         * Wenn ein Punkt gezogen wird, aktualisiert es dessen Position und erzwingt die Stetigkeit.
+         */
+        function onMouseMove(event) {
+            const mousePos = getMousePos(event); // Holt die aktuelle Mausposition
+
+            // Wenn ein Punkt gezogen wird (isDragging ist true)
+            if (isDragging && selection.pointIdx !== -1) {
+                // Aktualisiert die Position des ausgewählten Punktes
+                curves[selection.curveIdx][selection.pointIdx] = new Point(mousePos.x, mousePos.y);
+                // Erzwingt die C0, C1, C2-Stetigkeit nach dem Verschieben eines Punktes
+                enforceContinuity(selection.curveIdx, selection.pointIdx);
+                drawScene(); // Szene neu zeichnen, um die Änderungen anzuzeigen
+            } else {
+                // Wenn kein Punkt gezogen wird, ändert sich der Mauszeiger, wenn er über einem ziehbaren Punkt ist
+                const currentSelection = getPointAtMouse(mousePos);
+                if (currentSelection.pointIdx !== -1 && !curves[currentSelection.curveIdx][currentSelection.pointIdx].isLocked) {
+                    canvas.style.cursor = 'grab'; // Mauszeiger für ziehbaren Punkt
+                } else {
+                    canvas.style.cursor = 'default'; // Standard-Mauszeiger
+                }
+            }
+        }
+
+        /**
+         * Wird aufgerufen, wenn die Maustaste losgelassen wird.
+         * Beendet den Ziehvorgang und setzt den Zustand zurück.
+         */
+        function onMouseUp() {
+            isDragging = false; // Setzt das Zieh-Flag zurück
+            selection = { curveIdx: -1, pointIdx: -1 }; // Hebt die Auswahl auf
+            canvas.style.cursor = 'default'; // Setzt den Mauszeiger zurück
+            drawScene(); // Szene neu zeichnen, um die Hervorhebung des ausgewählten Punktes zu entfernen
+        }
+
+        // ===================================================================================
+        // C2-Stetigkeit (C2 Continuity) - Aufgabenstellung III
+        // ===================================================================================
+
+        /**
+         * Stellt die C0-, C1- und C2-Stetigkeit zwischen den beiden Kurven sicher.
+         * Diese Funktion wird aufgerufen, wenn ein Punkt der ersten Kurve verschoben wird.
+         * @param {number} movedCurveIdx - Der Index der Kurve, die bewegt wurde (hier immer 0 für die erste Kurve).
+         * @param {number} movedPointIdx - Der Index des Punktes, der in der bewegten Kurve verschoben wurde.
+         */
+        function enforceContinuity(movedCurveIdx, movedPointIdx) {
+            // Wir arbeiten mit zwei Kurven: p (erste Kurve) und q (zweite Kurve)
+            const p = curves[0]; // Kontrollpunkte der ersten Kurve (P0, P1, P2, P3)
+            const q = curves[1]; // Kontrollpunkte der zweiten Kurve (Q0, Q1, Q2, Q3)
+
+            // --- C0-Stetigkeit ---
+            // Der Endpunkt der ersten Kurve (P3) muss der Startpunkt der zweiten Kurve (Q0) sein.
+            // Q0 wird auf die Position von P3 gesetzt.
+            q[0] = new Point(p[3].x, p[3].y, true); // Q0 ist gesperrt
+
+            // --- C1-Stetigkeit ---
+            // Die Punkte P2, P3 (Q0) und Q1 müssen kollinear sein, und P3 muss der Mittelpunkt von P2-Q1 sein.
+            // Dies bedeutet, dass der Vektor P2->P3 gleich dem Vektor P3->Q1 sein muss.
+            // Daraus folgt: Q1 = P3 + (P3 - P2) = 2*P3 - P2
+            q[1] = new Point(
+                p[3].x + (p[3].x - p[2].x), // x-Koordinate von Q1
+                p[3].y + (p[3].y - p[2].y), // y-Koordinate von Q1
+                true // Q1 ist gesperrt
+            );
+
+            // --- C2-Stetigkeit ---
+            // Die zweiten Ableitungen der Kurven müssen am Verbindungspunkt gleich sein.
+            // Für kubische Bézierkurven ergibt sich daraus die Bedingung: Q2 = P1 - 4*P2 + 4*P3
+            // Diese Formel stellt sicher, dass die Krümmung am Übergangspunkt stetig ist.
+            q[2] = new Point(
+                p[1].x - 4 * p[2].x + 4 * p[3].x, // x-Koordinate von Q2
+                p[1].y - 4 * p[2].y + 4 * p[3].y, // y-Koordinate von Q2
+                true // Q2 ist gesperrt
+            );
+        }
+
+
+        // ===================================================================================
+        // Hilfsfunktionen (Helper Functions)
+        // ===================================================================================
+
+        /**
+         * Berechnet die Mausposition relativ zum Canvas.
+         * @param {MouseEvent} event - Das Maus-Event.
+         * @returns {Point} - Die Mausposition als Point-Objekt.
+         */
+        function getMousePos(event) {
+            const rect = canvas.getBoundingClientRect(); // Größe und Position des Canvas im Viewport
+            return new Point(
+                event.clientX - rect.left, // Maus-x minus Canvas-Start-x
+                event.clientY - rect.top   // Maus-y minus Canvas-Start-y
+            );
+        }
+
+        /**
+         * Prüft, ob die Mausposition über einem Kontrollpunkt liegt.
+         * @param {Point} mousePos - Die aktuelle Mausposition.
+         * @returns {{curveIdx: number, pointIdx: number}} - Index der Kurve und des Punktes, oder -1 wenn kein Punkt getroffen.
+         */
+        function getPointAtMouse(mousePos) {
+            // Durchläuft alle Kurven
+            for (let i = 0; i < curves.length; i++) {
+                // Durchläuft alle Punkte in der aktuellen Kurve
+                for (let j = 0; j < curves[i].length; j++) {
+                    const p = curves[i][j]; // Aktueller Kontrollpunkt
+                    // Berechnet den Abstand zwischen Maus und Kontrollpunkt
+                    const dist = Math.sqrt(Math.pow(p.x - mousePos.x, 2) + Math.pow(p.y - mousePos.y, 2));
+                    // Wenn der Abstand kleiner ist als die Punktgröße, wurde der Punkt getroffen
+                    if (dist < config.pointSize) {
+                        return { curveIdx: i, pointIdx: j }; // Gibt die Indizes des getroffenen Punktes zurück
+                    }
+                }
+            }
+            return { curveIdx: -1, pointIdx: -1 }; // Kein Punkt getroffen
+        }
+
+        // ===================================================================================
+        // Zeichenfunktionen (Drawing Functions)
+        // ===================================================================================
+
+        /**
+         * Zeichnet die gesamte Szene: Hintergrund, Kontrollpolygone, Bézierkurven und Konstruktionsvisualisierung.
+         */
+        function drawScene() {
+            // Hintergrund löschen und neu zeichnen
+            ctx.fillStyle = config.backgroundColor;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Wenn keine Kurven vorhanden sind, nichts zeichnen
+            if (curves.length === 0) return;
+            
+            // Zeichnet die Kontrollpolygone für alle Kurven
+            curves.forEach(c => drawControlPolygon(c));
+            
+            // Zeichnet die Bézierkurven für alle Kurven
+            curves.forEach(c => {
+                if (c.length >= 2) { // Eine Kurve benötigt mindestens 2 Punkte zum Zeichnen
+                    drawBezierCurve(c);
+                }
+            });
+
+            // Zeichnet die De-Casteljau-Konstruktion nur für die erste Kurve, um die Ansicht nicht zu überladen.
+            if (curves[0] && curves[0].length >= 2) {
+                 drawDeCasteljauConstruction(curves[0], t_parameter);
+            }
+        }
+
+        /**
+         * Zeichnet einen einzelnen Punkt auf dem Canvas.
+         * @param {Point} p - Der zu zeichnende Punkt.
+         * @param {string} color - Die Farbe des Punktes.
+         * @param {number} size - Die Größe des Punktes.
+         */
+        function drawPoint(p, color, size) {
+            ctx.fillStyle = color; // Setzt die Füllfarbe
+            ctx.beginPath(); // Startet einen neuen Pfad
+            ctx.arc(p.x, p.y, size / 2, 0, 2 * Math.PI); // Zeichnet einen Kreis
+            ctx.fill(); // Füllt den Kreis
+        }
+
+        /**
+         * Zeichnet eine gerade Linie zwischen zwei Punkten auf dem Canvas.
+         * @param {Point} p0 - Der Startpunkt der Linie.
+         * @param {Point} p1 - Der Endpunkt der Linie.
+         * @param {string} color - Die Farbe der Linie.
+         * @param {number} width - Die Breite der Linie.
+         */
+        function drawLine(p0, p1, color, width) {
+            ctx.strokeStyle = color; // Setzt die Linienfarbe
+            ctx.lineWidth = width; // Setzt die Linienbreite
+            ctx.beginPath(); // Startet einen neuen Pfad
+            ctx.moveTo(p0.x, p0.y); // Bewegt den Zeichenstift zum Startpunkt
+            ctx.lineTo(p1.x, p1.y); // Zieht eine Linie zum Endpunkt
+            ctx.stroke(); // Zeichnet die Linie
+        }
+
+        /**
+         * Zeichnet das Kontrollpolygon (Linien und Punkte) für eine gegebene Kurve.
+         * @param {Point[]} points - Die Kontrollpunkte der Kurve.
+         */
+        function drawControlPolygon(points) {
+            // Zeichnet die Linien, die die Kontrollpunkte verbinden
+            for (let i = 0; i < points.length - 1; i++) {
+                // Wählt die Farbe der Linie basierend darauf, ob die Punkte gesperrt sind
+                const color = points[i].isLocked || points[i+1].isLocked ? config.lockedControlLineColor : config.controlLineColor;
+                drawLine(points[i], points[i + 1], color, config.controlLineWidth);
+            }
+            // Zeichnet jeden Kontrollpunkt
+            points.forEach((p, i) => {
+                // Wählt die Farbe des Punktes basierend auf seinem Status (gesperrt, ausgewählt, normal)
+                let color = p.isLocked ? config.lockedPointColor : config.controlPointColor;
+                // Wenn der Punkt aktuell ausgewählt ist, wird er pink gezeichnet
+                if (selection.curveIdx !== -1 && curves[selection.curveIdx][selection.pointIdx] === p) {
+                    color = config.selectedPointColor;
+                }
+                drawPoint(p, color, config.pointSize); // Zeichnet den Punkt
+            });
+        }
+
+        // ===================================================================================
+        // Aufgabenstellung II: Visualisierung der Konstruktion
+        // ===================================================================================
+
+        /**
+         * Zeichnet die Konstruktionslinien und Zwischenpunkte des De-Casteljau-Algorithmus
+         * für einen gegebenen t-Wert. Dies visualisiert, wie der Punkt b(t) auf der Kurve gefunden wird.
+         * @param {Point[]} points - Die ursprünglichen Kontrollpunkte der Kurve.
+         * @param {number} t - Der Parameter zwischen 0 und 1.
+         */
+        function drawDeCasteljauConstruction(points, t) {
+            if (points.length < 2) return; // Benötigt mindestens 2 Punkte
+
+            let currentPoints = points; // Startet mit den ursprünglichen Kontrollpunkten
+
+            // Iteriert durch die Stufen der De-Casteljau-Konstruktion
+            for (let i = points.length - 1; i > 0; i--) {
+                const newPoints = []; // Speichert die Punkte der nächsten Stufe
+                // Berechnet die linearen Interpolationen für die aktuelle Stufe
+                for (let j = 0; j < i; j++) {
+                    const p0 = currentPoints[j];
+                    const p1 = currentPoints[j + 1];
+                    // Lineare Interpolation: (1-t)*P0 + t*P1
+                    const interpolatedPoint = new Point(
+                        (1 - t) * p0.x + t * p1.x,
+                        (1 - t) * p0.y + t * p1.y
+                    );
+                    newPoints.push(interpolatedPoint);
+                }
+
+                // Zeichnet die Hilfslinien für die aktuelle Stufe (grün)
+                for (let j = 0; j < newPoints.length - 1; j++) {
+                    drawLine(newPoints[j], newPoints[j + 1], config.constructionLineColor, config.controlLineWidth);
+                }
+                // Zeichnet die Zwischenpunkte der aktuellen Stufe (gelb)
+                newPoints.forEach(p => drawPoint(p, config.intermediatePointColor, config.intermediatePointSize));
+                
+                currentPoints = newPoints; // Die neuen Punkte werden zur Basis für die nächste Stufe
+            }
+
+            // Der letzte verbleibende Punkt ist der Punkt b(t) auf der Kurve.
+            // Dieser wird besonders hervorgehoben (pink).
+            if (currentPoints.length > 0) {
+                const finalPoint = currentPoints[0];
+                drawPoint(finalPoint, config.finalPointColor, config.pointSize);
+            }
+        }
+
+        // ===================================================================================
+        // Aufgabenstellung I: De-Casteljau-Algorithmus zum Zeichnen der Kurve
+        // ===================================================================================
+
+        /**
+         * Startet den rekursiven De-Casteljau-Algorithmus, um die Bézierkurve zu zeichnen.
+         * @param {Point[]} points - Die Kontrollpunkte der Kurve.
+         */
+        function drawBezierCurve(points) {
+            recursiveDeCasteljau(points);
+        }
+
+        /**
+         * Implementiert den rekursiven De-Casteljau-Algorithmus zur adaptiven Unterteilung
+         * und zum Zeichnen der Bézierkurve.
+         * @param {Point[]} points - Die aktuellen Kontrollpunkte für das Kurvensegment.
+         */
+        function recursiveDeCasteljau(points) {
+            // Abbruchkriterium: Wenn das Segment "flach" genug ist, zeichne eine gerade Linie.
+            if (isFlat(points)) {
+                drawLine(points[0], points[points.length - 1], config.curveColor, config.lineWidth);
+            } else {
+                // Wenn nicht flach, teile das Kurvensegment in zwei Hälften (bei t=0.5).
+                const leftHalf = []; // Kontrollpunkte für die linke Hälfte
+                const rightHalf = []; // Kontrollpunkte für die rechte Hälfte
+
+                let tempPoints = points; // Temporäres Array für die Zwischenberechnungen
+
+                // Der erste Punkt jeder neuen Hälfte ist immer der erste/letzte Punkt des Originals.
+                leftHalf.push(points[0]);
+                rightHalf.push(points[points.length - 1]);
+
+                // Führt die Subdivision (Unterteilung) durch
+                for (let i = points.length - 1; i > 0; i--) {
+                    const newPoints = []; // Punkte der aktuellen Interpolationsstufe
+                    for (let j = 0; j < i; j++) {
+                        const p0 = tempPoints[j];
+                        const p1 = tempPoints[j + 1];
+                        // Berechnet den Mittelpunkt (t=0.5) zwischen zwei Punkten
+                        const midPoint = new Point(0.5 * (p0.x + p1.x), 0.5 * (p0.y + p1.y));
+                        newPoints.push(midPoint);
+                    }
+                    // Der erste Punkt der neuen Stufe gehört zur linken Hälfte
+                    leftHalf.push(newPoints[0]);
+                    // Der letzte Punkt der neuen Stufe gehört zur rechten Hälfte (in umgekehrter Reihenfolge hinzugefügt)
+                    rightHalf.unshift(newPoints[newPoints.length - 1]);
+                    tempPoints = newPoints; // Die neuen Punkte werden zur Basis für die nächste Stufe
+                }
+
+                // Ruft die Funktion rekursiv für beide Hälften auf
+                recursiveDeCasteljau(leftHalf);
+                recursiveDeCasteljau(rightHalf);
+            }
+        }
+
+        /**
+         * Prüft, ob ein Kontrollpolygon flach genug ist, um als gerade Linie gezeichnet zu werden.
+         * Dies ist das adaptive Abbruchkriterium für die Rekursion.
+         * @param {Point[]} points - Die zu prüfenden Kontrollpunkte.
+         * @returns {boolean} - True, wenn die Kurve flach ist, sonst false.
+         */
+        function isFlat(points) {
+            if (points.length < 3) return true; // Eine Linie mit 2 Punkten ist immer flach
+
+            const p0 = points[0]; // Erster Punkt des Segments
+            const pN = points[points.length - 1]; // Letzter Punkt des Segments
+            let totalDistance = 0;
+
+            // Berechnet die Summe der Abstände der inneren Kontrollpunkte zur Linie P0-PN.
+            // Wenn diese Summe klein ist, ist das Segment "flach".
+            for (let i = 1; i < points.length - 1; i++) {
+                totalDistance += pointLineDistance(points[i], p0, pN);
+            }
+
+            return totalDistance < config.flatnessThreshold; // Vergleich mit dem konfigurierten Schwellenwert
+        }
+
+        /**
+         * Berechnet den senkrechten Abstand eines Punktes zu einer Linie.
+         * Wird für das Flachheitskriterium verwendet.
+         * @param {Point} p - Der Punkt, dessen Abstand gemessen werden soll.
+         * @param {Point} l0 - Startpunkt der Linie.
+         * @param {Point} l1 - Endpunkt der Linie.
+         * @returns {number} - Der Abstand.
+         */
+        function pointLineDistance(p, l0, l1) {
+            const dx = l1.x - l0.x;
+            const dy = l1.y - l0.y;
+            // Formel für den Abstand eines Punktes (p.x, p.y) zu einer Linie (l0, l1)
+            const numerator = Math.abs(dy * p.x - dx * p.y + l1.x * l0.y - l1.y * l0.x);
+            const denominator = Math.sqrt(dx * dx + dy * dy);
+            
+            if (denominator === 0) {
+                // Wenn l0 und l1 derselbe Punkt sind, ist der Abstand einfach der Abstand von p zu l0.
+                return Math.sqrt(Math.pow(p.x - l0.x, 2) + Math.pow(p.y - l0.y, 2));
+            }
+
+            return numerator / denominator;
+        }
+
+        // ===================================================================================
+        // Start der Anwendung
+        // ===================================================================================
+        initialize(); // Ruft die Initialisierungsfunktion auf, um die Anwendung zu starten
+
+    </script>
+</body>
+</html>
